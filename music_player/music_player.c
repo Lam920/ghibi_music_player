@@ -253,30 +253,35 @@ static int play_wav(const char *filename) {
     }
 
     // Playback loop with stop flag checking and volume control
+    int write_error = 0;
     while (!g_state.stop_playback && (bytes_read = fread(buffer, 1, buffer_size, fp)) > 0) {
         int current_volume;
-        
+
         /* Get current volume (thread-safe) */
         pthread_mutex_lock(&g_state.mutex);
         current_volume = g_state.volume;
         pthread_mutex_unlock(&g_state.mutex);
-        
+
         /* Apply volume adjustment */
         apply_volume(buffer, bytes_read, header.bits_per_sample, current_volume);
-        
+
         if (pcm_write(pcm, buffer, bytes_read) < 0) {
             fprintf(stderr, "[music_player] Error: Write to PCM device failed\n");
+            write_error = 1;
             break;
         }
     }
 
     if (g_state.stop_playback) {
         printf("[music_player] Playback stopped.\n");
+    } else if (write_error) {
+        fprintf(stderr, "[music_player] Playback aborted: PCM write error\n");
     } else {
         printf("[music_player] Playback completed.\n");
     }
 
-    ret = 0;
+    if (!write_error)
+        ret = 0;
 
     pcm_close(pcm);
     free(buffer);
@@ -313,7 +318,9 @@ static void stop_current_playback(void) {
 
     if (thread) {
         g_state.stop_playback = 1;
+        /* Wait for the playback thread to finish as now g_state.stop_playback is set */
         pthread_join(thread, NULL);
+        /* Prepare for next playback thread to run */
         g_state.stop_playback = 0;
     }
 }
