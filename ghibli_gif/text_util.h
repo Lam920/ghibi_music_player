@@ -20,6 +20,9 @@
 #define FB_W        240               
 #define FB_H        320
 
+#define LOGICAL_W  FB_H   /* 320 */
+#define LOGICAL_H  FB_W   /* 240 */
+
 /* ── calendar frame renderer ───────────────────────────────────────────────
  *
  * Layout (on a 240×240 display):
@@ -39,6 +42,12 @@
 #define GHIBLI_BG_DIR       "/opt/ghibli_bg"
 
 extern const uint8_t g_font[(FONT_LAST - FONT_FIRST + 1)][FONT_H];
+
+static inline uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
+{
+    uint16_t v = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+    return ~v & 0xFFFF;
+}
 
 /* Draw text with black outline for readability on any background */
 void draw_string_scaled_centered_outlined(uint16_t *buf, int cy,

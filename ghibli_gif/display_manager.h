@@ -18,9 +18,20 @@
 #include <linux/fb.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <pthread.h>
 
 #include "text_util.h"
 #include "rtc.h"
+
+#include "../IPC/evt_queue.h"
+#include "../IPC/sm.h"
+
+/* ── logging ───────────────────────────────────────────────────────────────*/
+#define LOG_TAG     "[display_manager]"
+
+#define LOG_INFO(fmt, ...)  fprintf(stdout, LOG_TAG " " fmt "\n", ##__VA_ARGS__)
+#define LOG_WARN(fmt, ...)  fprintf(stderr, LOG_TAG " WARN: " fmt "\n", ##__VA_ARGS__)
+#define LOG_ERR(fmt, ...)   fprintf(stderr, LOG_TAG " ERR: "  fmt "\n", ##__VA_ARGS__)
 
 typedef struct {
     char     magic[4];
@@ -44,5 +55,38 @@ typedef enum {
 } DisplayMode_t;
 
 #define CALENDAR_TICK_NS    (500000000L)        /* redraw clock every 500 ms            */
+
+struct gif_info {
+    int current_gif_idx;
+    int gif_fd;
+    char gif_path[256];
+    const uint8_t  *gif_data;
+    size_t         gif_size;
+    uint32_t       frame_idx;
+    volatile int reload;
+};
+typedef struct {
+    Fsm fsm;
+    evt_queue_t evt_queue;
+    int bus_fd;
+    DisplayMode_t mode;
+    int fbfd;
+    struct fb_fix_screeninfo finfo;
+    uint16_t *fbmem;
+    struct gif_info gif_info;
+    struct timespec next_frame_time;
+    pthread_t       render_thread;
+    pthread_mutex_t dm_mutex;
+    volatile int    render_stop;
+} DisplayManager_t;
+
+
+void DisplayManager_init(DisplayManager_t *dm);
+
+
+/* Get pointer to outer struct from embedded Fsm pointer */
+#define GET_DM_FROM_FSM(fsm_ptr) \
+    ((DisplayManager_t *)((char *)(fsm_ptr) - offsetof(DisplayManager_t, fsm)))
+
 
 #endif /* DISPLAY_MANAGER_H */

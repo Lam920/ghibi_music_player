@@ -7,11 +7,15 @@ LDFLAGS = -lm -s -flto -Wl,--dynamic-linker=/lib/ld-musl-riscv64v0p7_xthead.so.1
 
 # IPC bus client
 BUS_CLIENT = ../IPC/bus_client.c
+IPC_SRCS   = ../IPC/sm.c ../IPC/evt_queue.c $(BUS_CLIENT)
 
-all: display_manager gifctl
+all: display_manager display_manager_v2 gifctl
 
 display_manager: display_manager.c rtc.c text_util.c $(BUS_CLIENT)
 	$(CC) $(CFLAGS) -o display_manager display_manager.c rtc.c text_util.c $(BUS_CLIENT) $(LDFLAGS)
+
+display_manager_v2: display_manager_v2.c rtc.c text_util.c $(IPC_SRCS)
+	$(CC) $(CFLAGS) -o display_manager_v2 display_manager_v2.c rtc.c text_util.c $(IPC_SRCS) $(LDFLAGS) -lpthread
 
 gifctl: gifctl.c
 	$(CC) -Os -s -static -o gifctl gifctl.c
@@ -20,4 +24,4 @@ sync_rtc: sync_rtc.c
 	$(CC) -Os -s -static -o sync_rtc sync_rtc.c
 
 clean:
-	rm -f display_manager gifctl sync_rtc
+	rm -f display_manager display_manager_v2 gifctl sync_rtc

@@ -79,7 +79,15 @@ const uint8_t g_font[(FONT_LAST - FONT_FIRST + 1)][FONT_H] = {
 
 static inline uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
 {
-    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+    uint16_t v =  (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+    v = ~v & 0xFFFF;
+    return v;
+}
+
+static inline void logical_to_buf(int lx, int ly, int *fx, int *fy)
+{
+    *fx = LOGICAL_H - 1 - ly;
+    *fy = lx;
 }
 
 static const char *DAY_NAMES[] = {
@@ -108,19 +116,19 @@ static void draw_char(uint16_t *buf, int px, int py,
     const uint8_t *glyph = g_font[(unsigned char)c - FONT_FIRST];
 
     for (row = 0; row < FONT_H; row++) {
-        int fy = py + row;
-        if (fy < 0 || fy >= FB_H) continue;
+        int ly = py + row;          /* toạ độ logic */
+        if (ly < 0 || ly >= LOGICAL_H) continue;
 
         for (col = 0; col < FONT_W; col++) {
-            int fx = px + col;
-            if (fx < 0 || fx >= FB_W) continue;
+            int lx = px + col;      /* toạ độ logic */
+            if (lx < 0 || lx >= LOGICAL_W) continue;
 
             int bit = (glyph[row] >> (7 - col)) & 1;
-            if (bit) {
-                buf[fy * FB_W + fx] = fg;
-            } else if (!transparent_bg) {
-                buf[fy * FB_W + fx] = bg;
-            }
+            if (!bit && transparent_bg) continue;
+
+            int fx, fy;
+            logical_to_buf(lx, ly, &fx, &fy);
+            buf[fy * FB_W + fx] = bit ? fg : bg;
         }
     }
 }
@@ -140,7 +148,7 @@ void draw_string(uint16_t *buf, int px, int py,
  * draw_char_scaled – like draw_char but each pixel is sx×sy screen pixels.
  */
 void draw_char_scaled(uint16_t *buf, int px, int py,
-                              char c, uint16_t fg, int sx, int sy)
+                       char c, uint16_t fg, int sx, int sy)
 {
     int row, col;
 
@@ -151,11 +159,14 @@ void draw_char_scaled(uint16_t *buf, int px, int py,
         for (col = 0; col < FONT_W; col++) {
             if (!((glyph[row] >> (7 - col)) & 1)) continue;
             for (int dy = 0; dy < sy; dy++) {
-                int fy = py + row * sy + dy;
-                if (fy < 0 || fy >= FB_H) continue;
+                int ly = py + row * sy + dy;
+                if (ly < 0 || ly >= LOGICAL_H) continue;
                 for (int dx = 0; dx < sx; dx++) {
-                    int fx = px + col * sx + dx;
-                    if (fx < 0 || fx >= FB_W) continue;
+                    int lx = px + col * sx + dx;
+                    if (lx < 0 || lx >= LOGICAL_W) continue;
+
+                    int fx, fy;
+                    logical_to_buf(lx, ly, &fx, &fy);
                     buf[fy * FB_W + fx] = fg;
                 }
             }
@@ -171,7 +182,7 @@ void draw_string_scaled_centered_outlined(uint16_t *buf, int cy,
 {
     int len = (int)strlen(s);
     int total_w = len * FONT_W * sx;
-    int px = (FB_W - total_w) / 2;
+    int px = (LOGICAL_W - total_w) / 2;
     int offset = 1;  /* outline thickness in pixels */
     uint16_t outline_color = 0x0000;  /* black outline */
     
@@ -288,13 +299,15 @@ void render_calendar_frame(uint16_t *fbmem_hw)
     memcpy(calendar_buf, g_bg_buf, sizeof(calendar_buf));
 
     /* 4. Calculate text positions */
-    int time_y  = (FB_H / 2) - (FONT_H * SCALE_TIME) - 8;
-    int date_y  = (FB_H / 2) + 4;
+    int time_y  = (LOGICAL_H / 2) - (FONT_H * SCALE_TIME) - 8;
+    int date_y  = (LOGICAL_H / 2) + 4;
     int dow_y   = date_y + FONT_H * SCALE_DATE + 6;
 
     /* 5. Compose text */
     uint16_t fg_white  = rgb565(255, 255, 255);
     uint16_t fg_yellow = rgb565(255, 240, 120);
+    uint16_t fg_yellow_light = rgb565(255,248,220);
+    uint16_t fg_black = rgb565(0, 0, 0);
 
     snprintf(time_str, sizeof(time_str), "%02d:%02d:%02d",
              now.tm_hour, now.tm_min, now.tm_sec);
@@ -303,11 +316,11 @@ void render_calendar_frame(uint16_t *fbmem_hw)
 
     /* Draw with black outline for readability on any background */
     draw_string_scaled_centered_outlined(calendar_buf, time_y, time_str,
-                                         fg_white, SCALE_TIME, SCALE_TIME);
+                                         fg_yellow_light, SCALE_TIME, SCALE_TIME);
     draw_string_scaled_centered_outlined(calendar_buf, date_y, date_str,
-                                         fg_yellow, SCALE_DATE, SCALE_DATE);
+                                         fg_yellow_light, SCALE_DATE, SCALE_DATE);
     draw_string_scaled_centered_outlined(calendar_buf, dow_y,
-                                  DAY_NAMES[now.tm_wday], fg_yellow, 1, 1);
+                                  DAY_NAMES[now.tm_wday], fg_yellow_light, 1, 1);
 
 #if USE_BGR565
     convert_frame_to_bgr(calendar_buf, FB_W * FB_H);
