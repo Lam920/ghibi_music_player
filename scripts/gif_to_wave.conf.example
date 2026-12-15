@@ -1,0 +1,28 @@
+# Ghibli Music Player Configuration
+# 
+# This file maps GIF names to corresponding WAV music files.
+# Format: gif_name=music_file.wav
+#
+# - Lines starting with '#' are comments and will be ignored
+# - Empty lines are ignored
+# - Whitespace around '=' is automatically trimmed
+# - GIF names should match the names used in display_manager
+# - WAV files should be located in /opt/ghibli_music/
+#
+# To apply changes:
+# 1. Edit this file
+# 2. Copy to /opt/config/gif_to_wave.conf (if not already there)
+# 3. Restart the music_player daemon
+#
+# Example mappings:
+
+totoro=porco_rosso.wav
+haku=haku.wav
+sophie=sophie.wav
+sosuke=sosuke.wav
+solider=solider.wav
+
+# You can add more mappings as needed:
+# chihiro=one_summer_day.wav
+# kiki=town_with_ocean_view.wav
+# nausicaa=requiem.wav
