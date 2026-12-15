@@ -36,10 +36,13 @@ typedef enum {
     EVT_GIF_TO_CALENDAR      = 0x30,  
     EVT_CALENDAR_TO_GIF      = 0x31,
 
+    SM_ENTRY_SIG = 0xFD,
+    SM_EXIT_SIG  = 0xFE,
+
     EVT_MAX
 } event_type_t;
 
-/* ─── Wire frame ──────────────────────────────────────────────────────────── */
+/* ─── Wire frame ~ TLV format ──────────────────────────────────────────────────────────── */
 typedef struct {
     uint8_t      magic;                   /* must be IPC_MAGIC              */
     event_type_t type;                    /* which event                    */

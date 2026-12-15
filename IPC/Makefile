@@ -17,7 +17,7 @@ LDFLAGS = -lm -s -flto -Wl,--gc-sections -Wl,--dynamic-linker=/lib/ld-musl-riscv
 # Static linking (larger ~409KB but standalone) - best for embedded devices
 #LDFLAGS = -static -lm -s -flto -Wl,--gc-sections
 
-COMMON_SRC = bus_client.c
+COMMON_SRC = evt_queue.c bus_client.c
 
 .PHONY: all clean tests
 

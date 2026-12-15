@@ -143,6 +143,9 @@ int main(void)
     /* Create the listening UDS socket */
     unlink(IPC_BUS_PATH);   /* remove stale socket from previous run */
 
+    /*  Create a Unix domain socket for the event bus
+        @SOCK_SEQPACKET: Ensure atomic write to UDS socket.
+    */ 
     int listen_fd = socket(AF_UNIX, SOCK_SEQPACKET, 0);
     if (listen_fd < 0) { perror("socket"); return 1; }
 
