@@ -8,56 +8,171 @@ A Ghibli-themed music box player running on **Milk-V Duo** (RISC-V, CV1800B SoC)
 
 | Component | Part |
 |-----------|------|
-| Board | Milk-V Duo (CV1800B, RISC-V) |
-| Display | ST7789 1.56" 240×320 (SPI, RGB/BGR565) |
+| Board | Milk-V Duo (CV1800B, RISC-V, single-core) |
+| Display | ST7789 1.56" 240×320 (SPI, BGR565) |
 | Audio DAC | PCM5102 (I2S) |
 | RTC | DS3231 (I2C) |
 | Buttons | GPIO (UP / DOWN / HOLD) |
 
-> **Note:** Linux kernel patches to enable the ST7789 framebuffer driver and DS3231 RTC driver will be added separately.
+> **Note:** Linux kernel patches to enable the ST7789 framebuffer driver and DS3231 RTC driver are maintained separately.
 
 ---
 
 ## Architecture
 
-The system is made up of three cooperating daemons communicating over a **Unix Domain Socket (UDS) event bus**:
+### System Overview
+
+Three cooperating daemons communicate over a **Unix Domain Socket (UDS) event bus** using a pub/sub model:
 
 ```
-┌──────────────────┐     EVT_BTN_UP/DOWN        ┌───────────────────┐
-│  display_manager │ ──────────────────────────► │                   │
-│  (ghibli_gif)    │ ◄────────────────────────── │    event_bus      │
-│                  │  EVT_GIF_TO_CALENDAR        │   (IPC broker)    │
-│  Renders GIF /   │  EVT_CALENDAR_TO_GIF        │                   │
-│  Calendar on LCD │                             │  /tmp/event_bus   │
-└──────────────────┘                             │       .sock       │
-         │                                       │                   │
-         │  EVT_GIF_CHANGED                      └───────────────────┘
-         ▼                                                 ▲
-┌──────────────────┐                                       │
-│  music_player    │   EVT_VOLUME_UP/DOWN                  │
-│                  │ ◄─────────────────────────────────────┘
-│  PCM5102 / ALSA  │
-└──────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│                        event_bus                             │
+│              /tmp/event_bus.sock  (SOCK_SEQPACKET)           │
+│          Single-threaded epoll broker — serializes all IPC   │
+└───────┬──────────────────────────────────────┬───────────────┘
+        │                                       │
+        │  subscribe / publish                  │  subscribe / publish
+        ▼                                       ▼
+┌───────────────────┐                 ┌──────────────────────┐
+│  display_manager  │                 │    music_player       │
+│                   │  EVT_GIF_       │                       │
+│  State Machine +  │─ CHANGED ──────►│  State Machine +      │
+│  Event Queue      │                 │  Event Queue          │
+│                   │                 │                       │
+│  Main thread:     │                 │  Main thread:         │
+│  event loop       │                 │  event loop           │
+│                   │                 │                       │
+│  Render thread:   │                 │  Playback thread:     │
+│  GIF / Calendar   │                 │  TinyALSA PCM5102     │
+└───────────────────┘                 └──────────────────────┘
+        ▲                                       ▲
+        └──────────────────┬────────────────────┘
+                           │
+               EVT_BTN_UP / EVT_BTN_DOWN
+               EVT_GIF_TO_CALENDAR / EVT_CALENDAR_TO_GIF
+               EVT_VOLUME_UP / EVT_VOLUME_DOWN
+                    (button daemon, future)
 ```
 
-### Daemons
+---
 
-| Binary | Source | Role |
-|--------|--------|------|
-| `IPC/event_bus` | `IPC/event_bus.c` | Central pub/sub broker. Single-threaded, epoll-driven. Routes events to all subscribers whose bitmask matches. |
-| `ghibli_gif/display_manager` | `ghibli_gif/display_manager.c` | Reads pre-converted `.bin` GIF files from `/opt/ghibli_gif/`, blits frames directly to `/dev/fb0`. Reacts to button events (next/prev GIF, mode switch). Publishes `EVT_GIF_CHANGED` when the active GIF changes. |
-| `music_player/music_player` | `music_player/music_player.c` | Subscribes to `EVT_GIF_CHANGED`, looks up the matching WAV file from a config file, and streams it to the PCM5102 via TinyALSA in a looping playback thread. Handles `EVT_VOLUME_UP` / `EVT_VOLUME_DOWN` in real-time. |
+### display_manager — Internal Architecture
 
-### IPC Event Types
+Each process uses a **State Machine (SM) + Event Queue** pattern inspired by QP/C (Miro Samek):
+
+```
+                    ┌─────────────────────────────────────────┐
+                    │           display_manager process        │
+                    │                                          │
+  UDS socket ──────►│  poll_events()                           │
+  (non-blocking)    │      │ recv() drain loop                 │
+                    │      │ push to evt_queue                 │
+                    │      ▼                                   │
+                    │  ┌──────────┐    Fsm_dispatch()          │
+                    │  │evt_queue │──────────────────────────► │
+                    │  │(ring buf)│    State Machine (Fsm)     │
+                    │  └──────────┘                            │
+                    │                   ┌──────────────────┐   │
+                    │                   │  state_gif       │   │
+                    │   ENTRY:          │  ENTRY: subscribe│   │
+                    │   start thread ──►│         mmap gif │   │
+                    │                   │         start    │   │
+                    │   EXIT:           │         thread   │   │
+                    │   stop thread ◄───│  EXIT:  stop     │   │
+                    │                   │         join     │   │
+                    │                   │         munmap   │   │
+                    │                   └──────────────────┘   │
+                    │                   ┌──────────────────┐   │
+                    │                   │  state_calendar  │   │
+                    │                   │  ENTRY: subscribe│   │
+                    │                   │         start    │   │
+                    │                   │         thread   │   │
+                    │                   │  EXIT:  stop     │   │
+                    │                   │         join     │   │
+                    │                   └──────────────────┘   │
+                    │                                          │
+                    │  ┌──────────────────────────────────┐   │
+                    │  │         Render Thread            │   │
+                    │  │  (pthread, runs independently)   │   │
+                    │  │                                  │   │
+                    │  │  while (!render_stop) {          │   │
+                    │  │    if (reload) load_new_gif()    │   │
+                    │  │    memcpy(frame → /dev/fb0)      │   │
+                    │  │    clock_nanosleep(ABSTIME)      │   │
+                    │  │  }                               │   │
+                    │  │  munmap + close gif              │   │
+                    │  └──────────────────────────────────┘   │
+                    └─────────────────────────────────────────┘
+```
+
+**Main thread** runs a tight event loop — no blocking calls:
+
+```
+while (running) {
+    poll_events();              // non-blocking recv drain → evt_queue
+    while (!queue_empty()) {
+        Fsm_dispatch(pop());    // SM handles event, may TRAN to new state
+    }
+    nanosleep(1ms);             // yield CPU to render thread
+}
+```
+
+**Render thread** owns the GIF/calendar rendering independently:
+
+```
+GIF mode:                           Calendar mode:
+─────────────────────────────       ──────────────────────────────
+open + mmap gif file (ENTRY)        load_background (cached by day)
+loop:                               loop:
+  if reload_flag:                     resync_rtc_if_needed()
+    munmap old                        render_calendar_frame(fbmem)
+    mmap new gif                      clock_nanosleep(500ms, ABSTIME)
+  memcpy(frame → fbmem)
+  clock_nanosleep(delay, ABSTIME)
+munmap gif (on exit)
+```
+
+`clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)` compensates for processing time — no frame drift.
+
+---
+
+### State Machine
+
+Flat FSM modeled after QP/C. Each state is a `StateHandler` function:
+
+```
+         EVT_GIF_TO_CALENDAR
+  ┌──────────────────────────────────┐
+  │                                  │
+  ▼                                  │
+state_gif ──────────────────────► state_calendar
+  ▲                                  │
+  │                                  │
+  └──────────────────────────────────┘
+         EVT_CALENDAR_TO_GIF
+
+  EVT_BTN_UP / EVT_BTN_DOWN:
+  state_gif → set reload_flag → SM_HANDLED (no transition, thread reloads in-place)
+```
+
+SM signals `SM_ENTRY_SIG` / `SM_EXIT_SIG` are internal — never published to the event bus.
+
+---
+
+### IPC Events
 
 Defined in [IPC/ipc_protocol.h](IPC/ipc_protocol.h):
 
-| Event | Direction | Description |
-|-------|-----------|-------------|
-| `EVT_BTN_UP` / `EVT_BTN_DOWN` / `EVT_BTN_HOLD` | button daemon → bus | Physical button presses |
-| `EVT_VOLUME_UP` / `EVT_VOLUME_DOWN` | button daemon → bus | Volume control |
-| `EVT_GIF_CHANGED` | display_manager → bus | Active GIF changed (carries name + index) |
-| `EVT_GIF_TO_CALENDAR` / `EVT_CALENDAR_TO_GIF` | any → bus | Mode switch between GIF player and clock display |
+| Event | Publisher | Subscriber | Description |
+|-------|-----------|------------|-------------|
+| `EVT_BTN_UP` / `EVT_BTN_DOWN` | button daemon | display_manager | Physical button — next/prev GIF |
+| `EVT_BTN_HOLD` | button daemon | — | Long press (reserved) |
+| `EVT_VOLUME_UP` / `EVT_VOLUME_DOWN` | button daemon | music_player | Volume control |
+| `EVT_GIF_CHANGED` | display_manager | music_player | Active GIF changed (name + index payload) |
+| `EVT_GIF_TO_CALENDAR` | any | display_manager | Switch to calendar mode |
+| `EVT_CALENDAR_TO_GIF` | any | display_manager | Switch back to GIF mode |
+
+Wire format (`ipc_event_t`): magic `0xEB` · type · timestamp · payload\_len · payload\[128\].
 
 ---
 
@@ -66,29 +181,34 @@ Defined in [IPC/ipc_protocol.h](IPC/ipc_protocol.h):
 ```
 .
 ├── IPC/
-│   ├── event_bus.c          # Broker daemon
-│   ├── bus_client.c/.h      # Client library (connect/subscribe/send/recv)
+│   ├── event_bus.c          # Broker daemon (epoll, single-threaded)
+│   ├── bus_client.c/.h      # Client library (connect/subscribe/publish/recv)
 │   ├── ipc_protocol.h       # Wire format, event types, payload structs
-│   ├── test_publisher.c     # Test: inject arbitrary events
-│   └── test_subscriber.c    # Test: monitor all events (button simulator)
+│   ├── evt_queue.h/.c       # Ring buffer event queue (single-producer/consumer)
+│   ├── sm.h/.c              # State machine engine (QP/C-inspired flat FSM)
+│   ├── test_publisher.c     # Inject arbitrary events for testing
+│   └── test_subscriber.c    # Monitor all events on the bus
 │
 ├── ghibli_gif/
-│   ├── display_manager.c    # Main GIF/calendar display daemon
+│   ├── display_manager_v2.c # SM+EventQueue display daemon (active)
+│   ├── display_manager.c    # Legacy display daemon (kept for reference)
+│   ├── display_manager.h    # DisplayManager_t struct, logging macros
 │   ├── rtc.c/.h             # DS3231 RTC sync (periodic drift correction)
-│   ├── text_util.c/.h       # Bitmap font renderer for clock/calendar overlay
-│   ├── gifctl.c             # CLI tool to send commands to display_manager
+│   ├── text_util.c/.h       # Bitmap font + calendar frame renderer
+│   ├── gifctl.c             # CLI tool to inject gifctl commands
 │   ├── gif2bin.py           # Convert GIF → raw .bin frames (host tool)
-│   ├── img2bin.py           # Convert static image → .bin (host tool)
-│   └── gif_bin/             # Pre-converted GIF binary assets
+│   └── img2bin.py           # Convert static image → .bin (host tool)
 │
 ├── music_player/
-│   ├── music_player.c       # Music player daemon
+│   ├── music_player.c       # Music player daemon (TinyALSA, pthread playback)
 │   ├── utils.c/.h           # WAV playlist helpers
-│   ├── adc_volume_ctrl.c    # Utility to control CV1800B ADC gain via ioctl
-│   └── tinyalsa.h           # TinyALSA header
+│   └── adc_volume_ctrl.c    # CV1800B ADC gain control via ioctl
 │
-├── tinyalsa/                # TinyALSA library (cross-compiled for RISC-V musl)
-├── gif_to_wave.conf.example # Example GIF→WAV mapping config
+├── tinyalsa/                # TinyALSA (cross-compiled for RISC-V musl)
+├── docs/
+│   ├── README_v1.md         # Legacy architecture README
+│   └── plan_phase2_full_ao.md  # Future: full Active Object + timerfd
+├── gif_to_wave.conf.example # GIF→WAV mapping config example
 └── CONFIG_README.md         # Config file documentation
 ```
 
@@ -97,15 +217,16 @@ Defined in [IPC/ipc_protocol.h](IPC/ipc_protocol.h):
 ## Display Modes
 
 ### GIF Mode
-Streams pre-converted binary GIF frames to `/dev/fb0` at ≥25 FPS. Buttons cycle through all `.bin` files in `/opt/ghibli_gif/`. On each GIF change, `EVT_GIF_CHANGED` is published so `music_player` can start the matching track.
+Streams pre-converted binary GIF frames directly to `/dev/fb0` via `memcpy`. Render thread maintains frame timing with `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)` — no drift accumulation. Buttons cycle through all `.bin` files in `/opt/ghibli_gif/`. On each GIF switch, `EVT_GIF_CHANGED` is published so `music_player` starts the matching track.
 
 ### Calendar Mode
-Renders a real-time clock overlay on a background image (`/opt/ghibli_bg/`):
+Renders a real-time clock overlay on a day-of-week background image (`/opt/ghibli_bg/`). Redraws every 500 ms:
+
 - **HH:MM:SS** — large 2× scaled bitmap font, centered
-- **YYYY/MM/DD** — 2× scaled, centered below
+- **DD/MM/YYYY** — 2× scaled, centered below
 - **Day of week** — 1× scaled
 
-Triggered by `EVT_GIF_TO_CALENDAR` / `EVT_CALENDAR_TO_GIF`.
+Background is loaded from `/opt/ghibli_bg/<DAY>.bin` and cached — only re-read when the day changes.
 
 ---
 
@@ -130,39 +251,43 @@ WAV files must be placed in `/opt/ghibli_music/`. See [CONFIG_README.md](CONFIG_
 
 ```bash
 # Build IPC broker and test tools
-cd IPC && make all tests
+cd IPC && make all
 
-# Build display_manager and gifctl
+# Build display_manager_v2 (and legacy display_manager)
 cd ghibli_gif && make
 
 # Build music_player (requires TinyALSA and Duo SDK sysroot)
 cd music_player && make
 ```
 
-The Makefiles expect the Duo buildroot SDK at `~/Desktop/duo-buildroot-sdk/`. Adjust `CROSS_COMPILE` and `SYSROOT` paths if your SDK is elsewhere.
+Makefiles expect the Duo buildroot SDK at `~/Desktop/duo-buildroot-sdk/`. Adjust `CROSS_COMPILE` if your SDK is elsewhere.
 
 ### GIF Asset Conversion (host)
 
 ```bash
-# Convert a GIF to the raw binary format used by display_manager
+# Convert a GIF to the raw binary format
 python3 ghibli_gif/gif2bin.py input.gif output.bin [width] [height]
 
-# Convert a static image (calendar background, etc.)
+# Convert a static image (calendar background per day)
 python3 ghibli_gif/img2bin.py input.png output.bin
 ```
 
-Output `.bin` files go to `/opt/ghibli_gif/` on the device.
+Output `.bin` files: GIFs → `/opt/ghibli_gif/`, backgrounds → `/opt/ghibli_bg/<DAY>.bin` (e.g. `FRIDAY.bin`).
 
 ---
 
 ## Deployment
 
 ```bash
-# Copy binaries to device (adjust IP as needed)
-scp IPC/event_bus ghibli_gif/display_manager music_player/music_player root@192.168.42.1:/opt/
+# Copy binaries
+scp IPC/event_bus ghibli_gif/display_manager_v2 music_player/music_player \
+    root@192.168.42.1:/bin/
 
 # Copy GIF assets
 scp ghibli_gif/gif_bin/* root@192.168.42.1:/opt/ghibli_gif/
+
+# Copy calendar backgrounds
+scp ghibli_gif/bg_bin/*.bin root@192.168.42.1:/opt/ghibli_bg/
 
 # Copy WAV music files
 scp *.wav root@192.168.42.1:/opt/ghibli_music/
@@ -171,33 +296,33 @@ scp *.wav root@192.168.42.1:/opt/ghibli_music/
 scp gif_to_wave.conf.example root@192.168.42.1:/opt/config/gif_to_wave.conf
 ```
 
-### Running
+### Auto-start on Boot
 
-Start daemons in order (event_bus must come first):
+`/mnt/system/auto.sh` starts all daemons in order:
 
-```bash
-/opt/event_bus &
-/opt/display_manager &
-/opt/music_player &
+```sh
+/bin/event_bus &
+sleep 1                    # wait for event_bus socket
+/bin/music_player &
+sleep 1
+/bin/display_manager_v2 &
 ```
 
 ---
 
 ## Tools & Utilities
 
-### `gifctl` — CLI control for display_manager
-
-Sends commands over `/tmp/ghibli_gif.sock`:
+### `test_publisher` — Inject events
 
 ```bash
-gifctl next          # Next GIF
-gifctl prev          # Previous GIF
-gifctl play <name>   # Play a specific GIF by name
+test_publisher up           # Button UP → next GIF
+test_publisher down         # Button DOWN → prev GIF
+test_publisher to_calendar  # Switch to calendar mode
+test_publisher to_gif       # Switch back to GIF mode
+test_publisher volup        # Volume up
 ```
 
-### `test_subscriber` — Event monitor / button simulator
-
-Subscribes to all button and GIF events and prints them to stdout. Useful for debugging the IPC bus without physical hardware:
+### `test_subscriber` — Monitor bus
 
 ```bash
 ./IPC/test_subscriber
@@ -205,25 +330,19 @@ Subscribes to all button and GIF events and prints them to stdout. Useful for de
 # [12:34:57] GIF changed to: chihiro (index=0)
 ```
 
-### `test_publisher` — Inject events
-
-Publishes arbitrary events onto the bus for testing.
-
 ### `adc_volume_ctrl` — Hardware volume
 
-Controls the CV1800B on-chip ADC/DAC gain directly via ioctl on `/dev/cvitekaadc`:
-
 ```bash
-./adc_volume_ctrl <left_vol> [right_vol]   # Volume: 0–24 (0 to 48 dB in 2 dB steps)
+./adc_volume_ctrl <left_vol> [right_vol]   # 0–24 (0 to 48 dB in 2 dB steps)
 ```
 
 ---
 
 ## RTC Sync
 
-`display_manager` periodically reads the DS3231 over `/dev/rtc0` and corrects `CLOCK_REALTIME` if drift exceeds ±2 seconds. Requires `CAP_SYS_TIME` (run as root or set the capability).
+`display_manager_v2` periodically reads the DS3231 over `/dev/rtc0` and corrects `CLOCK_REALTIME` if drift exceeds ±2 seconds. Requires running as root.
 
-Manual one-shot sync:
+Manual sync:
 
 ```bash
 ./ghibli_gif/sync_rtc
@@ -231,3 +350,10 @@ Manual one-shot sync:
 
 ---
 
+## Future Work (Phase 2)
+
+Full **Active Object** architecture — see [`docs/plan_phase2_full_ao.md`](docs/plan_phase2_full_ao.md):
+
+- Replace `clock_nanosleep` render thread with `timerfd` events
+- Replace `nanosleep(1ms)` main loop poll with `epoll` (zero idle CPU)
+- Chunk-based audio streaming (non-blocking playback thread)
