@@ -77,12 +77,6 @@ const uint8_t g_font[(FONT_LAST - FONT_FIRST + 1)][FONT_H] = {
 };
 
 
-static inline uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
-{
-    uint16_t v =  (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
-    v = ~v & 0xFFFF;
-    return v;
-}
 
 static inline void logical_to_buf(int lx, int ly, int *fx, int *fy)
 {

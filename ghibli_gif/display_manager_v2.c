@@ -448,15 +448,23 @@ int main(int argc, char *argv[])
     Fsm_init(&dm->fsm);
 
     while (g_running) {
-        poll_events();
-        while (!evt_queue_is_empty(&dm->evt_queue)) {
-            ipc_event_t evt;
-            evt_queue_pop(&dm->evt_queue, &evt);
-            Fsm_dispatch(&dm->fsm, &evt);
+        fd_set rset;
+        FD_ZERO(&rset);
+        FD_SET(dm->bus_fd, &rset);
+        struct timeval tv = { .tv_sec = 0, .tv_usec = 100000 }; /* 100ms max */
+
+        int r = select(dm->bus_fd + 1, &rset, NULL, NULL, &tv);
+        if (r < 0 && errno != EINTR)
+            break;
+
+        if (r > 0) {
+            poll_events();
+            while (!evt_queue_is_empty(&dm->evt_queue)) {
+                ipc_event_t evt;
+                evt_queue_pop(&dm->evt_queue, &evt);
+                Fsm_dispatch(&dm->fsm, &evt);
+            }
         }
-        /* Yield to render thread — avoid burning CPU on single-core */
-        struct timespec ts = {0, 1000000L}; /* 1ms */
-        nanosleep(&ts, NULL);
     }
 
     /* Cleanup on exit */
