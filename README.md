@@ -2,6 +2,9 @@
 
 A Ghibli-themed music box player running on **Milk-V Duo** (RISC-V, CV1800B SoC). Plays animated GIFs on an ST7789 LCD while streaming matching music through a PCM5102 DAC. Supports switching between GIF player mode and a real-time clock/calendar display, controlled by hardware buttons.
 
+# Demo:
+https://www.youtube.com/shorts/_BIYwoUYY6c
+
 ---
 
 ## Hardware
@@ -36,11 +39,11 @@ Three cooperating daemons communicate over a **Unix Domain Socket (UDS) event bu
 ┌───────────────────┐                 ┌──────────────────────┐
 │  display_manager  │                 │    music_player       │
 │                   │  EVT_GIF_       │                       │
-│  State Machine +  │─ CHANGED ──────►│  State Machine +      │
-│  Event Queue      │                 │  Event Queue          │
+│  State Machine +  │─ CHANGED ──────►│                       │
+│  Event Queue      │                 │                       │
 │                   │                 │                       │
 │  Main thread:     │                 │  Main thread:         │
-│  event loop       │                 │  event loop           │
+│  event loop       │                 │  event loop + queue   │
 │                   │                 │                       │
 │  Render thread:   │                 │  Playback thread:     │
 │  GIF / Calendar   │                 │  TinyALSA PCM5102     │
@@ -202,12 +205,9 @@ Wire format (`ipc_event_t`): magic `0xEB` · type · timestamp · payload\_len �
 ├── music_player/
 │   ├── music_player.c       # Music player daemon (TinyALSA, pthread playback)
 │   ├── utils.c/.h           # WAV playlist helpers
-│   └── adc_volume_ctrl.c    # CV1800B ADC gain control via ioctl
+│   └── adc_volume_ctrl.c    # CV1800B ADC gain control via ioctl (removed)
 │
 ├── tinyalsa/                # TinyALSA (cross-compiled for RISC-V musl)
-├── docs/
-│   ├── README_v1.md         # Legacy architecture README
-│   └── plan_phase2_full_ao.md  # Future: full Active Object + timerfd
 ├── gif_to_wave.conf.example # GIF→WAV mapping config example
 └── CONFIG_README.md         # Config file documentation
 ```
@@ -329,13 +329,6 @@ test_publisher volup        # Volume up
 # [12:34:56] Button UP
 # [12:34:57] GIF changed to: chihiro (index=0)
 ```
-
-### `adc_volume_ctrl` — Hardware volume
-
-```bash
-./adc_volume_ctrl <left_vol> [right_vol]   # 0–24 (0 to 48 dB in 2 dB steps)
-```
-
 ---
 
 ## RTC Sync
@@ -352,8 +345,6 @@ Manual sync:
 
 ## Future Work (Phase 2)
 
-Full **Active Object** architecture — see [`docs/plan_phase2_full_ao.md`](docs/plan_phase2_full_ao.md):
-
+Full **Active Object** architecture
 - Replace `clock_nanosleep` render thread with `timerfd` events
-- Replace `nanosleep(1ms)` main loop poll with `epoll` (zero idle CPU)
 - Chunk-based audio streaming (non-blocking playback thread)
