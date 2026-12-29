@@ -36,8 +36,14 @@ int bus_subscribe(int bus_fd, uint64_t event_mask);
  * Returns 0 on success, -1 on error. */
 int bus_publish(int bus_fd, ipc_event_t *evt);
 
-/* Blocking receive of one event from the bus.
- * Returns 0 on success, -1 on error / connection closed. */
+/* Return codes for bus_recv */
+#define BUS_RECV_OK    0   /* event received successfully */
+#define BUS_RECV_AGAIN 1   /* non-blocking fd: no data yet (EAGAIN) */
+#define BUS_RECV_ERR  -1   /* connection closed or protocol error */
+
+/* Receive one event from the bus.
+ * Works with both blocking and non-blocking fds.
+ * Returns BUS_RECV_OK, BUS_RECV_AGAIN, or BUS_RECV_ERR. */
 int bus_recv(int bus_fd, ipc_event_t *evt);
 
 /* Helper: initialise an event struct cleanly before filling payload. */

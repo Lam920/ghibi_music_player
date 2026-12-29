@@ -10,8 +10,8 @@ LDFLAGS = -pthread $(TINYALSA_LIB)/libtinyalsa.a -Wl,--dynamic-linker=/lib/ld-mu
 
 all: music_player
 
-music_player: music_player.c utils.o $(IPC_DIR)/bus_client.o
-	$(CC) $(CFLAGS) -o music_player music_player.c utils.o $(IPC_DIR)/bus_client.o $(LDFLAGS)
+music_player: music_player.c utils.o $(IPC_DIR)/bus_client.o $(IPC_DIR)/evt_queue.o
+	$(CC) $(CFLAGS) -o music_player music_player.c utils.o $(IPC_DIR)/bus_client.o $(IPC_DIR)/evt_queue.o $(LDFLAGS)
 	$(CROSS_COMPILE)strip music_player
 
 utils.o: utils.c utils.h music_player.h
@@ -19,6 +19,9 @@ utils.o: utils.c utils.h music_player.h
 
 $(IPC_DIR)/bus_client.o:
 	$(MAKE) -C $(IPC_DIR) bus_client.o
+
+$(IPC_DIR)/evt_queue.o:
+	$(MAKE) -C $(IPC_DIR) evt_queue.o
 
 adc_volume_ctrl:
 	$(CC) $(CFLAGS) -o adc_volume_ctrl adc_volume_ctrl.c

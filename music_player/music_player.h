@@ -3,13 +3,14 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h> 
+#include <unistd.h>
 #include <string.h>
 #include <stdint.h>
 #include <errno.h>
 #include <signal.h>
 #include <pthread.h>
 #include "tinyalsa/pcm.h"
+#include "../IPC/evt_queue.h"
 
 #define ALSA_DEVICE     "hw:0,0"
 #define MUSIC_DIR "/opt/ghibli_music"
@@ -46,6 +47,7 @@ typedef struct {
     pthread_mutex_t       mutex;
     int                   bus_fd;
     volatile int          volume;  /* 0-100 */
+    evt_queue_t           evt_queue;
 } playback_state_t;
 
 extern struct gif_music_mapping *playlist;

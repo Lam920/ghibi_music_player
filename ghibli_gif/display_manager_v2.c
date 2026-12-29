@@ -381,48 +381,18 @@ static sm_status_t DisplayManager_Calender(Fsm *fsm, ipc_event_t *evt){
     return status;
 }
 
-static void poll_events()
+static void poll_events(void)
 {
     ipc_event_t evt;
-    ssize_t n;
+    int r;
 
-    if (g_display_manager.bus_fd < 0)
-        return;
+    while ((r = bus_recv(g_display_manager.bus_fd, &evt)) == BUS_RECV_OK)
+        evt_queue_push(&g_display_manager.evt_queue, evt); // push event into queue
 
-    /* Try to receive all events */
-    while (1) { 
-        n = recv(g_display_manager.bus_fd, &evt, sizeof(evt), 0);
-        if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
-                return;  /* No events available */
-            /* Connection error */
-            LOG_ERR("Lost connection to event bus");
-            cleanup_bus();
-            g_running = 0;
-            return;
-        }
-
-        if (n == 0) {
-            /* Bus closed */
-            LOG_ERR("Event bus closed connection");
-            cleanup_bus();
-            g_running = 0;
-            return;
-        }
-
-        // Skip invalid events, not push into queue
-        if ((size_t)n != sizeof(evt)) {
-            LOG_ERR("Incomplete event received");
-            continue;
-        }
-
-        if (evt.magic != IPC_MAGIC) {
-            LOG_ERR("Invalid event magic");
-            continue;
-        }
-
-        /* Push event to queue */
-        evt_queue_push(&g_display_manager.evt_queue, evt);
+    if (r == BUS_RECV_ERR) {
+        LOG_ERR("Lost connection to event bus");
+        cleanup_bus();
+        g_running = 0;
     }
 }
 

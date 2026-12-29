@@ -1,6 +1,8 @@
 #include "music_player.h"
 #include "../IPC/bus_client.h"
 #include "../IPC/ipc_protocol.h"
+#include <sys/socket.h>
+#include <sys/select.h>
 #include <pthread.h>
 #include <signal.h>
 #include <fcntl.h>
@@ -356,6 +358,20 @@ static void start_playback(const char *wav_filename) {
     pthread_mutex_unlock(&g_state.mutex);
 }
 
+static void poll_events(void)
+{
+    ipc_event_t evt;
+    int r;
+
+    while ((r = bus_recv(g_state.bus_fd, &evt)) == BUS_RECV_OK)
+        evt_queue_push(&g_state.evt_queue, evt); // push event in queue
+
+    if (r == BUS_RECV_ERR) {
+        fprintf(stderr, "[music_player] Lost connection to event bus\n");
+        g_state.running = 0;
+    }
+}
+
 /* Signal handler */
 static void sig_handler(int sig) {
     (void)sig;
@@ -411,7 +427,6 @@ static void handle_volume_event(event_type_t type) {
 
 int main(int argc, char *argv[]) {
     struct sigaction sa;
-    ipc_event_t evt;
 
     (void)argc;
     (void)argv;
@@ -437,6 +452,10 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "[music_player] Failed to connect to event bus\n");
         return 1;
     }
+    {
+        int flags = fcntl(g_state.bus_fd, F_GETFL, 0);
+        fcntl(g_state.bus_fd, F_SETFL, flags | O_NONBLOCK);
+    }
 
     /* Subscribe to EVT_GIF_CHANGED and volume events */
     uint64_t mask = EVT_MASK(EVT_GIF_CHANGED) | EVT_MASK(EVT_VOLUME_UP) | EVT_MASK(EVT_VOLUME_DOWN);
@@ -452,21 +471,31 @@ int main(int argc, char *argv[]) {
 
     /* Main event loop */
     while (g_state.running) {
-        if (bus_recv(g_state.bus_fd, &evt) < 0) {
-            fprintf(stderr, "[music_player] Event bus connection lost\n");
-            break;
-        }
+        fd_set rset;
+        FD_ZERO(&rset);
+        FD_SET(g_state.bus_fd, &rset);
+        struct timeval tv = { .tv_sec = 0, .tv_usec = 100000 };
 
-        switch (evt.type) {
-            case EVT_GIF_CHANGED:
-                handle_gif_changed(&evt);
-                break;
-            case EVT_VOLUME_UP:
-            case EVT_VOLUME_DOWN:
-                handle_volume_event(evt.type);
-                break;
-            default:
-                break;
+        int r = select(g_state.bus_fd + 1, &rset, NULL, NULL, &tv);
+        if (r < 0 && errno != EINTR) break;
+
+        if (r > 0) {
+            poll_events();
+            while (!evt_queue_is_empty(&g_state.evt_queue)) {
+                ipc_event_t e;
+                evt_queue_pop(&g_state.evt_queue, &e);
+                switch (e.type) {
+                    case EVT_GIF_CHANGED:
+                        handle_gif_changed(&e);
+                        break;
+                    case EVT_VOLUME_UP:
+                    case EVT_VOLUME_DOWN:
+                        handle_volume_event(e.type);
+                        break;
+                    default:
+                        break;
+                }
+            }
         }
     }
 

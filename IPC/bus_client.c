@@ -87,25 +87,20 @@ int bus_recv(int bus_fd, ipc_event_t *evt)
 {
     ssize_t n = recv(bus_fd, evt, sizeof(*evt), 0);
 
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK)
+            return BUS_RECV_AGAIN;
+        perror("[bus_client] recv");
+        return BUS_RECV_ERR;
+    }
     if (n == 0) {
         fprintf(stderr, "[bus_client] bus closed connection\n");
-        return -1;
+        return BUS_RECV_ERR;
     }
-    if (n < 0) {
-        perror("[bus_client] recv");
-        return -1;
-    }
-    if ((size_t)n != sizeof(*evt)) {
-        fprintf(stderr, "[bus_client] short read: got %zd expected %zu\n",
-                n, sizeof(*evt));
-        return -1;
-    }
-    if (evt->magic != IPC_MAGIC) {
-        fprintf(stderr, "[bus_client] bad magic 0x%02X\n", evt->magic);
-        return -1;
-    }
+    if ((size_t)n != sizeof(*evt) || evt->magic != IPC_MAGIC)
+        return BUS_RECV_ERR;
 
-    return 0;
+    return BUS_RECV_OK;
 }
 
 void bus_evt_init(ipc_event_t *evt, event_type_t type)
